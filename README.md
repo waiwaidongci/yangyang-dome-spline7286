@@ -45,6 +45,27 @@ curl --fail http://127.0.0.1:18253/api/auth/login \
 
 批准后可从 `GET /api/runs/{id}/release/feature-vector` 获取可选列特征投影。下游可按 `mode=all|routine|review` 筛选，并以 `limit` 和 `offset` 分页。每次分页都返回发布批次 SHA-256。
 
+## 连排求角
+
+获批样条用于把每一幕的目标亮度反解为穹顶偏角。只有 `approve` 且带 `diagnostics.spline_coefficients` 的运行才能作为曲线；节目单引用过的每条曲线都在 `sequence_curves` 留存系数快照，断网或换曲线后仍可按幕回读当时的曲线与角度。
+
+| 接口 | 作用 |
+|---|---|
+| `POST /api/sequences` | 建节目单：名称、起始实测角、获批曲线 ID、逐幕目标亮度与转角上限 |
+| `GET /api/sequences` / `GET /api/sequences/{id}` | 列表分页 / 幕级规划详情 |
+| `PUT /api/sequences/{id}/acts/{n}/fix` | 控制台定角（必须带 `Idempotency-Key`） |
+| `PUT /api/sequences/{id}/curve` | 换用新获批曲线并重排 |
+| `POST /api/sequences/{id}/replan` | 仅重排，不改定角账（重试入口） |
+
+规划规则：
+
+1. 目标亮度只在曲线标定角域内反解；样条非单调时枚举全部交点，取距参考角最近的解。超出曲线可达亮度记 `target_out_of_range`，找不到稳定交点记 `unresolved`。
+2. 未定幕用当前获批曲线；已定角幕保留定角时刻的曲线与角度，换曲线不重算。
+3. 从起始实测角（或上一处定角）接到下一处定角，末段一直排到收场。每步校验该幕转角差上限，某段转不过去只停该段（`blocked`），下一个定角锚点重新起段。
+4. 定角是控制台事实，一经入账不可改写。同 `Idempotency-Key` 的重试按原记录回读、不重复定幕；不同键再定已固定幕返回 `409 act_already_fixed`。
+5. 断网期间控制台可用已领角度离线定角，恢复后补回：`claimed_at` 保留原领角时刻，乱序到达的记录按原领角入账，随后只重排相邻锚点段。定角接口不走 Redis 配额，仅 PostgreSQL 可用即可入账。
+6. 每幕回读字段包含 `angle`、`curve_run_id`、`status`、`segment_id`、`turn_delta`、`within_limit`，以及 `fixed_at` / `claimed_at` / `request_key` 定角留痕。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
